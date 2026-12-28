@@ -1,0 +1,6 @@
+.env
+.venv/
+__pycache__/
+logs/
+文献调研助手_项目计划.md
+.idea/
