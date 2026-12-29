@@ -1,11 +1,13 @@
 from pydantic import BaseModel, Field   # BaseModel：定义结构化输出的格式；Field：给字段写说明，说明会发给模型
-from typing import TypedDict, Annotated   # 定义 State 有哪些字段、各是什么类型
+from typing import TypedDict, Annotated, Literal   # Literal：限定 action 只能是几个固定的字符串
 import operator                           # operator.add：past_steps 追加用，不覆盖
 from langchain_core.messages import ToolMessage, HumanMessage   # 工具结果；到上限时追加的那句话
+from langgraph.graph import StateGraph, START, END   # 建图；START / END 是图的起点和终点
 
 import mcp_conn                                          # 连论文库服务器、调工具
-from config import llm, MAX_TOOL_ROUNDS, READ_TOOLS      # 模型、工具轮数上限、只读工具名单
-from prompts import planner_prompt, executor_prompt      # 两个节点的提示词
+from config import llm, MAX_TOOL_ROUNDS, READ_TOOLS, LOCAL_TOOLS, MAX_REPLANS, MAX_TOTAL_STEPS   # 模型、工具名单和各种上限
+from prompts import planner_prompt, executor_prompt, replanner_prompt   # 三个节点的提示词
+
 
 
 class State(TypedDict):
@@ -20,6 +22,13 @@ class Plan(BaseModel):
     steps:list[str] = Field(description="调研计划：3 到 6 个步骤，按执行顺序排列。每一步是一句具体的检索任务，写清楚要查哪篇论文或哪个主题的什么内容。不要包括写报告、总结全文这类步骤。")
 
 planner_llm = llm.with_structured_output(Plan)
+
+class Replan(BaseModel):
+    reason:str = Field(description="用一两句话说明为什么这样决定：已完成的步骤查到了什么、对照总任务还缺什么。")
+    action:Literal["continue","finish"] = Field(description="下一步怎么走。continue：资料还不够回答总任务，按 steps 继续检索；finish：已完成的步骤已经足够回答总任务，可以去写报告。")
+    steps:list[str] = Field(description="action 为 continue 时，接下来还要做的检索步骤，不包括已经做完的，按执行顺序排列，最多 6 步。可以保留原来剩下的步骤，也可以删掉不需要的、改写或补充新的。每一步是一句具体的检索任务，写清楚查哪篇论文的什么内容。action 为 finish 时返回空列表。")
+
+replanner_llm = llm.with_structured_output(Replan)
 
 async def get_paper_list_text():
     papers = await mcp_conn.list_papers()
@@ -36,9 +45,37 @@ def format_past(past_steps):
         past.append(f"第 {i+1} 步：{past_steps[i][0]}\n结果：{past_steps[i][1]}")
     return "\n\n".join(past)
 
+def format_plan(plan):
+    if len(plan) < 1:
+        return "没有剩下的步骤"
+    else:
+        text = []
+        for i,p in enumerate(plan,start=1):
+            text.append(f"{i}. {p}")
+        return "\n".join(text)
+
+
+async def planner_node(state):
+    papers_text = await get_paper_list_text()
+    chain = planner_prompt|planner_llm
+    result = await chain.ainvoke({"papers":papers_text,"task":state["task"]})
+    if len(result.steps) < 1:
+        raise ValueError("planner 没有给出计划")
+    if len(result.steps) > 6:
+        print("只留前六个步骤")
+        result.steps = result.steps[:6]
+    for i, step in enumerate(result.steps):          # 把计划一步一步打印出来
+        print(f"[planner] {i + 1}. {step}")          # enumerate 的序号从 0 开始，所以 +1
+    return {"plan":result.steps}
+
+
 async def executor_node(state):
     step = state["plan"][0]
-    tools = mcp_conn.get_tools(READ_TOOLS)
+    if "arxiv" in step.lower():      # 步骤明确要求去 arXiv 搜，才把 search_arxiv 交给模型
+        names = READ_TOOLS
+    else:
+        names = LOCAL_TOOLS
+    tools = mcp_conn.get_tools(names)
     llm_tools = llm.bind_tools(tools)
     messages = executor_prompt.format_messages(  # format_messages已经是列表
         task=state["task"],
@@ -51,8 +88,8 @@ async def executor_node(state):
         if response.tool_calls:
             results = []
             for call in response.tool_calls:
-                if call["name"] not in READ_TOOLS:
-                    output =  f"错误：没有该工具，现有的工具有：{'、'.join(READ_TOOLS)}"
+                if call["name"] not in names:      # 和交给模型的是同一份名单
+                    output =  f"错误：没有该工具，现有的工具有：{'、'.join(names)}"
                 else:
                     output = await mcp_conn.call_tool(call["name"],call["args"])
                 print(f"[executor] 第 {i + 1} 轮  {call['name']} {call['args']} → {output[:100]}")   # 打印
@@ -72,19 +109,68 @@ async def executor_node(state):
     return {"past_steps":[(step,answer)],"plan":state["plan"][1:]}
 
 
-
-async def planner_node(state):
+async def replanner_node(state):
     papers_text = await get_paper_list_text()
-    chain = planner_prompt|planner_llm
-    result = await chain.ainvoke({"papers":papers_text,"task":state["task"]})
-    if len(result.steps) < 1:
-        raise ValueError("planner 没有给出计划")
-    if len(result.steps) > 6:
-        print("只留前六个步骤")
-        result.steps = result.steps[:6]
-    for i, step in enumerate(result.steps):          # 把计划一步一步打印出来
-        print(f"[planner] {i + 1}. {step}")          # enumerate 的序号从 0 开始，所以 +1
-    return {"plan":result.steps}
+    count = state.get("replan_count", 0)
+    task = state["task"]
+    plan = state.get("plan",[])
+    plan_text = format_plan(plan)
+    past_steps = format_past(state.get("past_steps",[]))
+    chain = replanner_prompt|replanner_llm
+    result = await chain.ainvoke({"papers":papers_text,"task":task,"past":past_steps,"plan":plan_text})
+    steps = result.steps
+    if result.action == "finish":
+        steps = []
+    if result.action == "continue":
+        if steps == []:
+            print("[replanner] 选了 continue 但没给步骤，当作 finish")
+        if count >= MAX_REPLANS:
+            if steps != plan:
+                steps = plan
+                print(f"[replanner] 已到改计划上限（{MAX_REPLANS} 次），不再改计划，按原计划继续")
+        if len(steps) > 6:
+            print("[replanner] 超过 6 步，只留前 6 步")
+            steps = steps[:6]
+
+    print(f"[replanner] {result.action}：{result.reason}")
+
+    if steps != plan:
+        count += 1
+        print(f"[replanner] 计划改了（第 {count} 次），新的剩余计划：")
+    else:
+        print("[replanner] 计划不变")
+    for i, step in enumerate(steps, start=1):   # 打印新的剩余计划
+        print(f"[replanner]   {i}. {step}")
+    return {"plan":steps,"replan_count":count}
+
+
+def route_after_replan(state):
+    if not state["plan"]:
+        return "writer"
+    if len(state["past_steps"]) >= MAX_TOTAL_STEPS:
+        print("[路由] 已做满 MAX_TOTAL_STEPS 步，去写报告")
+        return "writer"
+    return "executor"
+
+
+# 占位：阶段 5 换成真正的 writer，现在只把每一步的结果拼起来当报告
+async def writer_node(state):
+    report = f"# {state['task']}\n\n" + format_past(state["past_steps"])
+    print(f"[writer] 占位报告，共 {len(state['past_steps'])} 步的结果")
+    return {"report": report}
+
+
+builder = StateGraph(State)
+builder.add_node("planner",planner_node)
+builder.add_node("replanner",replanner_node)
+builder.add_node("writer",writer_node)
+builder.add_node("executor",executor_node)
+builder.add_edge(START,"planner")
+builder.add_edge("planner","executor")
+builder.add_edge("executor","replanner")
+builder.add_conditional_edges("replanner",route_after_replan,["executor", "writer"])
+builder.add_edge("writer",END)
+graph = builder.compile()
 
 
 # ---------- 自检 ----------

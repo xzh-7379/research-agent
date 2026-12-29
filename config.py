@@ -19,3 +19,4 @@ MAX_TOOL_ROUNDS = 4    # executor 做一步最多调几轮工具
 MAX_ADD_PAPERS = 2     # 一次最多入库几篇
 
 READ_TOOLS = ["search_papers", "list_papers", "search_arxiv"]   # 交给模型的只读工具
+LOCAL_TOOLS = ["search_papers", "list_papers"]                  # 只查本地论文库的工具（步骤没提 arXiv 时只给这两个）

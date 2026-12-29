@@ -54,3 +54,48 @@
 3. **出处是否真在工具结果里**：打印只显示前 100 个字，像 `[Self-RAG, 第1页]` 这种没法确认。→ 阶段 5 出处检查
 4. planner 偶尔一步写两篇（「在 Self-RAG 和 CRAG 里查实验效果」），executor 也能处理，暂不改
 5. 同一步里几次检索都拿到同一页（Self-RAG 第 5 页三次），不影响结果，暂不处理
+
+
+---
+
+## 阶段 3：replanner + 整张图 + 上限（2026-12-29）
+
+### 做了什么
+- `Replan` 结构化输出：`reason`（放第一个，先写理由再做决定）、`action: Literal["continue", "finish"]`、`steps`（剩下的步骤，直接覆盖 plan）
+- `format_plan`：把剩余计划拼成「1. …」每步一行，空列表返回「没有剩下的步骤」
+- `replanner_node`：取论文清单 → 拼输入（总任务、已完成步骤、剩余计划）→ 调模型 → 硬检查 → 返回 `plan` 和 `replan_count`
+  - finish 时程序把 steps 清空，State 里不存 action，路由函数只看「plan 空了就去 writer」
+  - 硬检查：continue 但没给步骤当作 finish；超过 6 步截断
+  - `replan_count` 只在新 steps 和原 plan 不一样时 +1；提示词要求计划不改时一字不改地放回
+  - 到 MAX_REPLANS 后不再改计划、按原计划做完（不是直接收工），模型选 finish 照样放行
+- `route_after_replan`：plan 空 → writer；做满 MAX_TOTAL_STEPS → writer；否则 → executor。先判断 plan 空，避免正常收工时误打印「做满上限」
+- `writer_node` 占位：把 past_steps 拼起来当报告，阶段 5 替换
+- 在 nodes.py 末尾搭图：START → planner → executor → replanner →（executor / writer）→ END
+- executor 按步骤决定给哪些工具：步骤里提到 arXiv 才给 search_arxiv，否则只给 `LOCAL_TOOLS`；白名单检查用同一份名单
+- `test_replanner.py`：手写 past_steps 假结果直接喂给 replanner，6 个用例；`test_graph.py`：用 `astream` 跑整张图
+
+### 遇到的问题
+1. **提前收工**：按主题找论文的那一步，结果里每篇带一句概括，replanner 就认为「各自怎么做」已经查清，直接 finish。提示词加了：按主题找论文只说明有哪些论文，每篇都要有专门查它的步骤才算查清
+2. **把没做的步骤当成做过的删掉**（偶发）：模型说「存储部分已完成」，删掉了还在剩余计划里的存储那步。提示词加了「剩下的计划都还没执行」。偶发问题改完连跑两遍测试
+3. **查不到对比的一方就收工**（真实运行发现）：查不到 MemGPT，replanner 以「无法对比」为由 finish，Generative Agents 一步都没查。提示词加了「一部分查不到不影响其他部分」，并把这次的真实输出做成用例 6
+4. **executor 乱用 search_arxiv**：步骤没要求，提示词也限制了，模型还是调了两次，用掉 2 轮。改成程序按步骤决定给哪些工具
+5. **代码错误**（大多不报错）：
+   - `"pase"` 拼错，模板缺 `past` 变量（报错）
+   - past_steps、plan 直接把列表填进提示词，模型看到的是 Python 列表写法（不报错）
+   - `plan` 存了格式化后的字符串，拿它和新步骤列表比较永远不相等（不报错）
+   - 直接改 `state["replan_count"]`：LangGraph 只认返回值（不报错）
+   - `steps = result.steps` 之后截断写成 `result.steps = result.steps[:6]`，返回的 steps 没截断（不报错，打印看起来还是对的）
+   - 到上限时提前 `return`，跳过了后面的打印。改成把 steps 换回 plan，让后面的代码按「计划不变」处理
+   - 少了 `compile()`；`add_conditional_edges` 少了去向列表（运行不报错，但画图看不出真实结构）
+
+### 测试结果
+- `test_replanner.py` 6 个用例全过（偶发问题修完后连跑两遍）
+- 自我反思任务：planner 这次只安排了 Reflexion、Self-RAG，第 1 步查出的也是这两篇，replanner 判断计划不变，没有提前收工，3 步完成
+- MemGPT 任务：第 1 次 replan 删掉「MemGPT 局限性」、保留 Generative Agents 的两步，是真实的计划调整；第 2 次在查完 Generative Agents 的设计后 finish，删掉了「局限性」那步。理由写的是「对比一方缺失」，但总任务问的是设计，结果可以接受，没再改提示词
+
+### 留给后面的问题
+1. 出处格式 `[Reflexion, 第4页, 第5页]` 仍然出现，提示词管不住 → 阶段 5 程序检查
+2. 出处简称带空格 `[Generative Agents, 第8页]` → 阶段 5 出处检查要能处理
+3. 出处被拿来标注「库里有这篇论文」（`[RAG, 第3页]`），跟页码内容无关 → 阶段 5
+4. 步骤里简称写成 `Generative Agents`，executor 报错后按错误信息自己改正，暂不处理
+5. 按主题检索的步骤容易用满 4 轮（重复调 list_papers），暂不处理
