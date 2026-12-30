@@ -99,3 +99,34 @@
 3. 出处被拿来标注「库里有这篇论文」（`[RAG, 第3页]`），跟页码内容无关 → 阶段 5
 4. 步骤里简称写成 `Generative Agents`，executor 报错后按错误信息自己改正，暂不处理
 5. 按主题检索的步骤容易用满 4 轮（重复调 list_papers），暂不处理
+---
+
+## 阶段 4：计划审批（2026-12-30）
+
+### 做了什么
+- `approve_node`：取出 plan → `format_plan` 拼成文字 → `answer = interrupt(计划文字)` 把计划交给用户 → 回答 `strip().lower()` 后是 y 就原样返回 `{"plan": plan}`，否则打印「用户取消」、返回 `{"plan": []}`
+  - interrupt 之前只做取值、拼文字这种没有副作用的事，print 放在 interrupt 之后（恢复时节点会从头重跑）
+- `route_after_approve`：plan 空 → END，否则 → executor。取消 = 返回空 plan，和阶段 3「finish = 返回空 plan」同一个思路，State 不加字段
+- `builder.compile(checkpointer=InMemorySaver())`：暂停时存下 State，恢复时按 thread_id 接着跑
+- 图改成：START → planner → approve →（executor / END），executor 之后不变
+- `main.py`（新建）：输入问题 → 第一次 `astream(inputs, config)` 跑到 approve 停住 → 从 `chunk["__interrupt__"][0].value` 取出计划打印 → `input()` 问 y/n，输错重新问 → 第二次 `astream(Command(resume=answer), config)` → 打印报告。两次用同一个 config，全程包在同一个 `async with MCPAdapter(...)` 里（恢复后 executor 还要调工具）
+- `test_graph.py`：审批自动选 y；每个任务用 task 本身作 thread_id
+
+### 遇到的问题
+1. **interrupt 交出去的是提示语，不是计划**（不报错）：第一版写成 `interrupt("这是将要执行的计划，如允许请按 y")`，算好的 `plan_text` 没用上，main.py 拿到的只有这句话，用户等于闭着眼审批。interrupt 括号里放什么，main.py 就拿到什么
+2. **回答没去空格**（不报错）：只写了 `.lower()`，输入 `" y"` 会被当成取消。改成 `.strip().lower()`
+3. **取消时没有打印**：取消后图安静结束，看起来和程序出错退出一样，自检时也没法确认是取消。加了 `[approve]` 打印
+4. **旧边没删**（不报错，代码检查时发现）：加了 `planner → approve`，但 `planner → executor` 还在。planner 后面同时连着两个节点，executor 会不等审批直接跑，选 n 也拦不住。删掉后用「打印图里所有的边」自检确认
+5. **test_graph.py 要跟着改**：有 checkpointer 后 astream 必须传 thread_id；图会停在 approve，要再用 `Command(resume="y")` 跑一次。多个任务不能共用一个 thread_id：后一个任务会接在前一个的存档上，past_steps 是 operator.add，传入的 `[]` 接在旧列表后面，前一个任务的步骤会混进来（不报错）
+
+### 测试结果
+- 选 n：打印取消，approve 之后直接结束，executor 一次都没运行（planner 前程序调的 list_papers 不算）
+- 选 y：main.py 完整跑通 MemGPT 任务，3 步后 finish，打印占位报告
+- test_graph.py 自动选 y 跑通 MemGPT 任务
+
+### 留给后面的问题
+1. **replanner 提前收工又出现一次**（test_graph 那次，偶发）：第 2 步结果里检索机制只有一句提到，replanner 认为「大部分已涵盖」，删掉了专门查检索和更新机制的第 3 步。和阶段 3 问题 1 是同一类（一两句提到当成查清）。阶段 6 改 replanner 提示词时一起处理，并把这次做成 test_replanner 用例 7
+2. replanner 的 reason 偶尔写成英文，提示词没规定语言，只影响打印 → 阶段 5 改提示词时加「用中文」
+3. 出处被拿来标注「库里没有 MemGPT」（`[Reflexion, 第5页]`）→ 阶段 5 出处检查
+4. executor 查 MemGPT 的步骤用满 4 轮，最后一轮查的是 Generative Agents，暂不处理
+5. 输错重新问（如输入 abc）还没实测，下次运行时顺手测

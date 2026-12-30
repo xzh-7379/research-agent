@@ -1,6 +1,7 @@
-# 跑整张图：用 astream 一个节点一个节点地看输出
+# 跑整张图：用 astream 一个节点一个节点地看输出（审批自动选 y）
 import asyncio                          # 启动异步程序
 from langchain.mcp import MCPAdapter    # 连上服务器的客户端
+from langgraph.types import Command     # 恢复图：自动把 y 送回 approve
 import mcp_conn
 from nodes import graph
 
@@ -13,12 +14,24 @@ TASKS = [
 async def run_one(task):
     print(f"\n#################### 任务：{task}")
     inputs = {"task": task, "past_steps": [], "replan_count": 0}
+    config = {"configurable": {"thread_id": task}}   # 每个任务用自己的 thread_id，存档不会混在一起
     report = ""
-    async for chunk in graph.astream(inputs, stream_mode="updates"):
-        for node, update in chunk.items():               # 每块只有一个节点：{节点名: 它返回的字典}
+
+    # 第一次：跑到 approve 停住
+    async for chunk in graph.astream(inputs, config, stream_mode="updates"):
+        if "__interrupt__" in chunk:
+            print("----- approve 暂停，自动选 y\n")
+            continue
+        for node, update in chunk.items():
+            print(f"----- {node} 结束，更新了：{list(update.keys())}\n")
+
+    # 第二次：自动回答 y，接着跑完
+    async for chunk in graph.astream(Command(resume="y"), config, stream_mode="updates"):
+        for node, update in chunk.items():
             print(f"----- {node} 结束，更新了：{list(update.keys())}\n")
             if node == "writer":
                 report = update["report"]
+
     print("\n===== 占位报告：\n" + report)
 
 

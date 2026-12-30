@@ -7,6 +7,8 @@ from langgraph.graph import StateGraph, START, END   # 建图；START / END 是�
 import mcp_conn                                          # 连论文库服务器、调工具
 from config import llm, MAX_TOOL_ROUNDS, READ_TOOLS, LOCAL_TOOLS, MAX_REPLANS, MAX_TOTAL_STEPS   # 模型、工具名单和各种上限
 from prompts import planner_prompt, executor_prompt, replanner_prompt   # 三个节点的提示词
+from langgraph.types import interrupt   # 暂停图，把东西交给用户，恢复时返回用户的回答
+from langgraph.checkpoint.memory import InMemorySaver   # 把图的状态存在内存里，interrupt 暂停后恢复时从这里接着跑
 
 
 
@@ -67,6 +69,17 @@ async def planner_node(state):
     for i, step in enumerate(result.steps):          # 把计划一步一步打印出来
         print(f"[planner] {i + 1}. {step}")          # enumerate 的序号从 0 开始，所以 +1
     return {"plan":result.steps}
+
+
+def approve_node(state):
+    plan = state["plan"]
+    plan_text = format_plan(plan)
+    answer = interrupt(f"这是将要执行的计划：\n{plan_text}\n确认执行请输入 y ")
+    if answer.strip().lower() == "y":
+        return {"plan":plan}
+    else:
+        print("[approve] 用户取消，计划已终止")
+        return {"plan":[]}
 
 
 async def executor_node(state):
@@ -153,6 +166,13 @@ def route_after_replan(state):
     return "executor"
 
 
+def route_after_approve(state):
+    if not state["plan"]:
+        return END
+    else:
+        return "executor"
+
+
 # 占位：阶段 5 换成真正的 writer，现在只把每一步的结果拼起来当报告
 async def writer_node(state):
     report = f"# {state['task']}\n\n" + format_past(state["past_steps"])
@@ -162,15 +182,17 @@ async def writer_node(state):
 
 builder = StateGraph(State)
 builder.add_node("planner",planner_node)
+builder.add_node("approve",approve_node)
 builder.add_node("replanner",replanner_node)
 builder.add_node("writer",writer_node)
 builder.add_node("executor",executor_node)
 builder.add_edge(START,"planner")
-builder.add_edge("planner","executor")
+builder.add_edge("planner","approve")
+builder.add_conditional_edges("approve",route_after_approve,["executor",END])
 builder.add_edge("executor","replanner")
 builder.add_conditional_edges("replanner",route_after_replan,["executor", "writer"])
 builder.add_edge("writer",END)
-graph = builder.compile()
+graph = builder.compile(checkpointer=InMemorySaver())
 
 
 # ---------- 自检 ----------
