@@ -1,9 +1,21 @@
-# 命令行入口：输入研究问题 → 审批计划 → 执行 → 打印报告
+# 命令行入口：输入研究问题 → 审批计划 → 执行 → 打印并保存报告
+import os                               # 建 reports 文件夹、拼路径
 import asyncio                          # 启动异步程序
+from datetime import datetime           # 用当前时间给报告起文件名
 from langchain.mcp import MCPAdapter    # 连上服务器的客户端
 from langgraph.types import Command     # 恢复图时用，把用户的回答送回 interrupt
 import mcp_conn                         # 连论文库服务器、装工具
 from nodes import graph                 # nodes.py 末尾搭好的图
+
+
+# 把报告存成 reports/年月日_时分秒.md，返回文件路径
+def save_report(report):
+    os.makedirs("reports", exist_ok=True)                        # 文件夹不存在就建一个，已存在不报错
+    name = datetime.now().strftime("%Y%m%d_%H%M%S") + ".md"
+    path = os.path.join("reports", name)
+    with open(path, "w", encoding="utf-8") as f:                 # 中文要写 utf-8
+        f.write(report)
+    return path
 
 
 async def main():
@@ -11,7 +23,7 @@ async def main():
         await mcp_conn.load_tools(adapter)
 
         task = input("请输入研究问题：")
-        inputs = {"task": task, "past_steps": [], "replan_count": 0}
+        inputs = {"task": task, "past_steps": [], "replan_count": 0, "sources": []}
         config = {"configurable": {"thread_id": "1"}}   # 暂停前和恢复时要用同一个 thread_id
 
         # 第一次运行：planner 拟计划，到 approve 停住
@@ -38,6 +50,8 @@ async def main():
 
         if report:
             print("\n===== 报告：\n" + report)
+            path = save_report(report)
+            print(f"\n报告已保存：{path}")
 
 
 asyncio.run(main())

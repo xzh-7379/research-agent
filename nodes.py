@@ -3,10 +3,11 @@ from typing import TypedDict, Annotated, Literal   # Literal：限定 action 只
 import operator                           # operator.add：past_steps 追加用，不覆盖
 from langchain_core.messages import ToolMessage, HumanMessage   # 工具结果；到上限时追加的那句话
 from langgraph.graph import StateGraph, START, END   # 建图；START / END 是图的起点和终点
+import json                             # 把 search_papers 返回的 JSON 文字变回列表
 
 import mcp_conn                                          # 连论文库服务器、调工具
 from config import llm, MAX_TOOL_ROUNDS, READ_TOOLS, LOCAL_TOOLS, MAX_REPLANS, MAX_TOTAL_STEPS   # 模型、工具名单和各种上限
-from prompts import planner_prompt, executor_prompt, replanner_prompt   # 三个节点的提示词
+from prompts import planner_prompt, executor_prompt, replanner_prompt, writer_prompt   # 四个节点的提示词
 from langgraph.types import interrupt   # 暂停图，把东西交给用户，恢复时返回用户的回答
 from langgraph.checkpoint.memory import InMemorySaver   # 把图的状态存在内存里，interrupt 暂停后恢复时从这里接着跑
 
@@ -19,6 +20,7 @@ class State(TypedDict):
     replan_count: int                          # 重新规划了几次
     pending_papers: list[str]                  # 等待确认入库的 arXiv 编号（阶段 6 用）
     report: str                                # 最终报告
+    sources: Annotated[list, operator.add]     # search_papers 返回过的 (论文简称, 页码)，出处检查用
 
 class Plan(BaseModel):
     steps:list[str] = Field(description="调研计划：3 到 6 个步骤，按执行顺序排列。每一步是一句具体的检索任务，写清楚要查哪篇论文或哪个主题的什么内容。不要包括写报告、总结全文这类步骤。")
@@ -56,6 +58,41 @@ def format_plan(plan):
             text.append(f"{i}. {p}")
         return "\n".join(text)
 
+def check_citations(report, sources):
+    seen = set()
+    for paper,page in sources:
+        paper = paper.replace(" ","")
+        seen.add((paper,page))
+    start = 0
+    valid = []
+    invalid = []
+    while True:
+        left = report.find("[",start)  # 若找不到find会返回-1
+        if left == -1:
+            break
+        right = report.find("]",left)
+        if right == -1:
+            break
+        text = report[left+1:right]
+        start = right + 1
+        if "页" not in text:
+            continue
+        text = text.replace("，", ",")
+        parts = text.split(",")
+        paper = parts[0].strip().replace(" ","")
+        pages = parts[1:]
+        for page in pages:
+            number_str = page.replace("第", "").replace("页", "").replace(" ", "")
+            if number_str.isdigit():
+                number = int(number_str)
+                if (paper,number) in seen:
+                    valid.append((paper,number))
+                else:
+                    invalid.append((paper,number))
+            else:
+                invalid.append((paper,number_str))
+    return valid,invalid
+
 
 async def planner_node(state):
     papers_text = await get_paper_list_text()
@@ -90,6 +127,7 @@ async def executor_node(state):
         names = LOCAL_TOOLS
     tools = mcp_conn.get_tools(names)
     llm_tools = llm.bind_tools(tools)
+    sources = []
     messages = executor_prompt.format_messages(  # format_messages已经是列表
         task=state["task"],
         past=format_past(state.get("past_steps",[])),
@@ -105,6 +143,11 @@ async def executor_node(state):
                     output =  f"错误：没有该工具，现有的工具有：{'、'.join(names)}"
                 else:
                     output = await mcp_conn.call_tool(call["name"],call["args"])
+                if call["name"] == "search_papers":
+                    if not output.startswith("错误："):
+                        chunks = json.loads(output)
+                        for chunk in chunks:
+                            sources.append((chunk["paper"],chunk["page"]))
                 print(f"[executor] 第 {i + 1} 轮  {call['name']} {call['args']} → {output[:100]}")   # 打印
                 results.append(ToolMessage(content=output,tool_call_id=call["id"],name=call["name"]))
             messages.extend(results)
@@ -112,14 +155,14 @@ async def executor_node(state):
         else:
             answer = str(response.text).strip()
             print(f"[executor] 完成：{step}")   # 打印
-            return {"past_steps":[(step,answer)],"plan":state["plan"][1:]}
+            return {"past_steps":[(step,answer)],"plan":state["plan"][1:],"sources":sources}
     messages.append(HumanMessage(content="工具调用次数已经到上限，不要再调用工具，根据上面已经查到的内容直接回答这一步，查不到的部分如实说明。"))
     response = await llm_tools.ainvoke(messages)
     answer = str(response.text).strip()
     if answer == "":
         answer = "工具调用次数已经达到上限，仍未得到答案"
     print(f"[executor] 到上限，根据已查到的内容回答：{step}")   # 打印
-    return {"past_steps":[(step,answer)],"plan":state["plan"][1:]}
+    return {"past_steps":[(step,answer)],"plan":state["plan"][1:],"sources":sources}
 
 
 async def replanner_node(state):
@@ -173,13 +216,47 @@ def route_after_approve(state):
         return "executor"
 
 
-# 占位：阶段 5 换成真正的 writer，现在只把每一步的结果拼起来当报告
+# 根据已完成步骤的结果写报告，末尾附上参考出处和出处检查
 async def writer_node(state):
-    report = f"# {state['task']}\n\n" + format_past(state["past_steps"])
-    print(f"[writer] 占位报告，共 {len(state['past_steps'])} 步的结果")
-    return {"report": report}
+    papers_text = await get_paper_list_text()
+    past_steps = format_past(state["past_steps"])
+    chain = writer_prompt | llm
+    response = await chain.ainvoke({"papers":papers_text,"task":state["task"],"past":past_steps})
+    report = str(response.text).strip()
+    if report == "":
+        report = f"# {state['task']}\n\n" + format_past(state["past_steps"])
+        print("[writer] 模型没写出报告，改用各步结果拼接")
+    else:
+        print(f"[writer] 报告完成，共 {len(report)} 字")
+
+    # 出处检查：报告里的出处和 search_papers 真正返回过的比对
+    valid, invalid = check_citations(report, state.get("sources", []))
+    total = len(valid) + len(invalid)
+
+    # 参考出处：有效的去重（set）、排序（sorted 先按简称、再按页码排）
+    refs = sorted(set(valid))
+    ref_lines = []
+    for paper,page in refs:
+        ref_lines.append(f"- [{paper}, 第{page}页]")
+    if ref_lines:
+        ref_text = "\n".join(ref_lines)
+    else:
+        ref_text = "（没有有效的出处）"
+
+    # 出处检查结果：无效的页码可能是文字（如 4-5），不能排序，按原顺序列
+    bad_lines = []
+    for paper,page in invalid:
+        bad_lines.append(f"- [{paper}, 第{page}页]")
+    check_text = f"有效 {len(valid)} / 共 {total} 条"
+    if bad_lines:
+        check_text = check_text + "\n\n无效的出处：\n" + "\n".join(bad_lines)
+
+    report = report + "\n\n## 参考出处\n" + ref_text + "\n\n## 出处检查\n" + check_text   # 一次接到报告后面
+    print(f"[writer] 出处检查：{len(valid)}/{total} 条有效")
+    return {"report":report}
 
 
+# noinspection PyTypeChecker
 builder = StateGraph(State)
 builder.add_node("planner",planner_node)
 builder.add_node("approve",approve_node)

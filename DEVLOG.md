@@ -130,3 +130,39 @@
 3. 出处被拿来标注「库里没有 MemGPT」（`[Reflexion, 第5页]`）→ 阶段 5 出处检查
 4. executor 查 MemGPT 的步骤用满 4 轮，最后一轮查的是 Generative Agents，暂不处理
 5. 输错重新问（如输入 abc）还没实测，下次运行时顺手测
+
+---
+
+## 阶段 5：writer + 出处检查 + 运行日志（12-30 做完 5.1–5.3，5.4、5.5 待做）
+
+### 做了什么
+- `writer_prompt`（10 条）：只根据 past_steps 写，不用自己的知识；查不到的部分如实写、不放弃另一方；出处格式、简称以论文列表为准；「资料不足」一节不标出处；结构为背景 / 按子问题分节 / 对比小结（或小结）/ 资料不足；参考文献列表交给程序
+- `writer_node`：取论文清单 → `writer_prompt | llm` → 报告为空时用各步结果拼接兜底 → `check_citations` → 末尾一次接上「## 参考出处」「## 出处检查」
+- State 加 `sources: Annotated[list, operator.add]`：executor 每次 search_papers 成功（不是「错误：」开头）就 `json.loads`，把每条结果的 `(paper, page)` 记下来，两个 return 都返回
+- `check_citations(report, sources)`：sources 去空格放进集合 → 用 `find` 一个个找方括号 → 没有「页」字的跳过 → 中文逗号换英文、`split(",")` → 简称去空格，页码去「第」「页」和空格 → `isdigit()` 后 `int()` → 在集合里算有效，否则无效；页码不是数字直接算无效。只用 find / split / replace，不用正则
+- 参考出处：`sorted(set(valid))`；无效的按原顺序列（页码可能是文字，不能和数字一起排序）
+- main.py：`save_report` 存到 `reports/年月日_时分秒.md`；inputs 加 `"sources": []`；`.gitignore` 加 `reports/`。存文件放在 main.py 而不是 writer 节点：测试脚本也会调 writer，放在节点里每跑一次测试就多一个文件
+- `test_writer.py`：2 个用例，用阶段 4 真实运行的 past_steps，用例 2 故意少给一页；`test_citations.py`：12 个用例，不调模型
+- `StateGraph(State)` 上一行加 `# noinspection PyTypeChecker`：PyCharm 对 TypedDict 的类型推断误报，运行没问题
+
+### 遇到的问题
+1. **writer 把 `[Reflexion, 第5页]` 抄进「资料不足」**：阶段 4 真实运行时 executor 拿它标注「库里没有 MemGPT」，writer 照抄。这一页确实被检索到过，程序检查会判有效，只能靠提示词。第 7 条原来只说「这类说明不标出处」，太抽象；改成「结果里这类话后面带着出处也要去掉；资料不足一节不标任何出处」，连跑两遍通过
+2. **核对出处必须用工具的原始结果**：past_steps 里只有模型写的回答，回答里的出处本身就可能是编的，拿它当标准等于让模型自己证明自己 → State 加 sources
+3. **写 check_citations 的坑**（多数不报错）：
+   - `while True` 没写 break：`find` 返回的 -1 被当成位置继续用（-1 表示倒数第一个字），start 每轮被挪回句尾，死循环
+   - `continue` 会跳过后面的代码，`start = right + 1` 要放在切片后面、判断之前，否则遇到不是出处的括号又会死循环
+   - 报告里拆出来的页码是字符串，sources 里是整数，`"8" == 8` 是 False，必须 `int()`
+   - 不是数字的页码一开始什么都没做，被悄悄丢掉，有效率会被抬高 → 补 else 记进 invalid
+   - 是数字的直接放进 valid，没和集合比对，等于没检查
+4. **writer 拼接末尾的坑**：参考出处每行没加 `- `，Markdown 里单个换行会连成一行；拆二元组顺序反了（`for page, paper`）；join 拿错列表（`lines` 和 `lines_1` 名字太像）；缩进放在 if 外面 → 没有无效出处时也出现「无效的出处：」，放进 for 里面 → 每条都接一次、越来越长。最后改名 `ref_lines` / `bad_lines`，两块各自拼好、一次接到报告后面
+5. 在终端直接粘 Python 代码报 `command not found: from`：要先进 `python`，或者用 `python -c "..."`
+
+### 测试结果
+- `test_citations.py`：11 个用例全过（用例 12 页码是范围，第四步时手动测过）
+- `test_writer.py`：用例 1 出处 6/6 有效，Reflexion 没再出现；用例 2 故意少给的第 2 页被列为无效（1/3 有效）
+- main.py 跑「对比 Self-RAG 和 CRAG 怎么处理不可靠的检索结果」：4 步完成，sources 跨步骤正常累加，出处检查 14/14 有效，报告保存到 reports/
+
+### 发现的问题（留给后面）
+1. writer 仍会写 `[Self-RAG, 第4页, 第6页]`，提示词第 5 条没完全管住。程序检查能正确拆开计数，不影响结果，暂不处理
+2. **replanner 把「检索结果」原样放回时写成了繁体「检索結果」**：程序逐字比较，字符串不相等，`replan_count` 多算一次（计划内容其实没变），多来几次可能提前撞上 MAX_REPLANS。阶段 6 改 replanner 时处理
+3. 出处检查只能查「这一页有没有被检索到过」，查不了「内容和这一页对不对得上」 → README 已知不足
