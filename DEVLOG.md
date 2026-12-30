@@ -133,7 +133,7 @@
 
 ---
 
-## 阶段 5：writer + 出处检查 + 运行日志（12-30 做完 5.1–5.3，5.4、5.5 待做）
+## 阶段 5：writer + 出处检查 + 运行日志 + 收尾（2026-12-30）
 
 ### 做了什么
 - `writer_prompt`（10 条）：只根据 past_steps 写，不用自己的知识；查不到的部分如实写、不放弃另一方；出处格式、简称以论文列表为准；「资料不足」一节不标出处；结构为背景 / 按子问题分节 / 对比小结（或小结）/ 资料不足；参考文献列表交给程序
@@ -144,6 +144,14 @@
 - main.py：`save_report` 存到 `reports/年月日_时分秒.md`；inputs 加 `"sources": []`；`.gitignore` 加 `reports/`。存文件放在 main.py 而不是 writer 节点：测试脚本也会调 writer，放在节点里每跑一次测试就多一个文件
 - `test_writer.py`：2 个用例，用阶段 4 真实运行的 past_steps，用例 2 故意少给一页；`test_citations.py`：12 个用例，不调模型
 - `StateGraph(State)` 上一行加 `# noinspection PyTypeChecker`：PyCharm 对 TypedDict 的类型推断误报，运行没问题
+- **5.4 运行日志**（照搬 paper-agent 的 run_log.py，改名 logger.py）：
+  - `logged(name, func)` 造一个新函数 wrapper 交给图：前后计时，跑完往 `logs/<thread_id>.jsonl` 追加一行（time、node、seconds、tools）；executor 那行多记 `step`（`state["plan"][0]`，节点不改 state，wrapper 返回前 plan[0] 还是这一步）
+  - `mcp_conn.call_tool` 第一行把 `{"name", "args"}` 加进全局的 `current["tools"]`，放在名字检查之前，写错名字的调用也算
+  - nodes.py 搭图时 `add_node("planner", logged("planner", planner_node))`，节点函数不改；测试脚本直接调节点函数，不写日志
+  - 和 paper-agent 不同的三处：一次运行一个文件（原来都追加到 run.jsonl）、工具多记参数、executor 多记步骤
+  - main.py：开始运行时取时间作 `run_id`，同时当 thread_id、日志名、报告名（`save_report(report, run_id)`），报告和日志一一对应；最后不管 y / n 都打印日志路径
+  - approve 的耗时不含人思考的时间，不用专门处理：第一次运行到 interrupt 时抛异常停住，wrapper 后面写日志的代码不执行；恢复后 approve 重跑，interrupt 直接返回，记的是 0.0 秒
+- **5.5 收尾**：Replan 的 reason 加「用中文」；replanner 提示词加「只被一两句顺带提到不算查清」「逐字复制，简体字和标点也不能改」「即使没法对比也要把查得到的一方查完」（原计划阶段 6 做，提前到这里）；test_replanner 加用例 7
 
 ### 遇到的问题
 1. **writer 把 `[Reflexion, 第5页]` 抄进「资料不足」**：阶段 4 真实运行时 executor 拿它标注「库里没有 MemGPT」，writer 照抄。这一页确实被检索到过，程序检查会判有效，只能靠提示词。第 7 条原来只说「这类说明不标出处」，太抽象；改成「结果里这类话后面带着出处也要去掉；资料不足一节不标任何出处」，连跑两遍通过
@@ -156,13 +164,30 @@
    - 是数字的直接放进 valid，没和集合比对，等于没检查
 4. **writer 拼接末尾的坑**：参考出处每行没加 `- `，Markdown 里单个换行会连成一行；拆二元组顺序反了（`for page, paper`）；join 拿错列表（`lines` 和 `lines_1` 名字太像）；缩进放在 if 外面 → 没有无效出处时也出现「无效的出处：」，放进 for 里面 → 每条都接一次、越来越长。最后改名 `ref_lines` / `bad_lines`，两块各自拼好、一次接到报告后面
 5. 在终端直接粘 Python 代码报 `command not found: from`：要先进 `python`，或者用 `python -c "..."`
+6. **`.gitignore` 其实没有 `reports/`**（不报错）：上次改了没保存。提交时 `git status` 里 reports/ 是 untracked，`.gitignore` 又不在改动列表里，才发现。用 `cat .gitignore` 和 `git check-ignore -v reports/` 确认后补上
+7. **mcp_conn 照搬时只记了工具名**：`append(name)` 是 paper-agent 的写法，这边要 `append({"name": name, "args": args})`。只记名字不报错，但看不出每次查了什么；以后统计时混着字符串和字典，取 `t["name"]` 会报 TypeError
+8. **replanner 提前收工，提示词改了三版都没完全管住**：
+   - 跑回归测试时用例 6（查不到 MemGPT 就收工）又不过了，理由是「Generative Agents 已经顺带查到一部分」「没法对比」
+   - 第一版：加「只被一两句顺带提到不算查清」+ 规则 4「即使没法对比也要查完」→ 用例 1–6 通过，新加的用例 7（检索机制只被一句提到）不过
+   - 第二版：再加「剩下每一步都有三句以上的具体说明才能 finish」→ 用例 7 还是不过：第 2 步结果正好三句，模型把整步结果算成「详细说明」
+   - 第三版：换成「看步骤本身，范围大的步骤不算做过范围小的步骤」+ 改 action 的 Field 说明 → 用例 7 一过一不过，用例 1（没补 ToT）、6（又 finish）反而坏了
+   - 结论：「查没查清」本身是模糊判断，提示词写得再细模型也能找到理由说查清了。退回第一版，用例 7 留在测试里标成已知问题。改进方向是程序检查：原计划不空时，不许 replanner 把计划清空（finish 或 continue 给空步骤都换回原计划）
+   - 模型输出波动大，同一版提示词两遍结果可能不同，单跑一遍说明不了问题
 
 ### 测试结果
 - `test_citations.py`：11 个用例全过（用例 12 页码是范围，第四步时手动测过）
 - `test_writer.py`：用例 1 出处 6/6 有效，Reflexion 没再出现；用例 2 故意少给的第 2 页被列为无效（1/3 有效）
 - main.py 跑「对比 Self-RAG 和 CRAG 怎么处理不可靠的检索结果」：4 步完成，sources 跨步骤正常累加，出处检查 14/14 有效，报告保存到 reports/
+- `python logger.py`：两个假节点（一个 async、一个普通 def）各写一行，executor 那行有 step 和工具参数
+- 5.4 做完后 main.py 再跑同一个任务：输入 abc 会重新问（阶段 4 遗留的这一项测完了）；4 步完成，出处检查 19/19 有效，报告和日志同名
+  - 日志 11 行：planner 1、approve 1、executor 4、replanner 4、writer 1；工具调用 17 次（executor 的 search_papers 11 次，程序调的 list_papers 6 次）
+  - 各节点耗时合计 160.26 秒，墙钟 164 秒，差的约 4 秒正好在 planner 结束和 approve 结束之间，就是输入 abc、y 的时间；approve 记的是 0.0 秒
+  - 第 2 步（Self-RAG 不可靠时怎么处理）用满 4 轮，67.69 秒，占总耗时四成多
+- test_replanner：第一版提示词连跑两遍，用例 1–6 都过；用例 7 不过（已知问题）
 
 ### 发现的问题（留给后面）
 1. writer 仍会写 `[Self-RAG, 第4页, 第6页]`，提示词第 5 条没完全管住。程序检查能正确拆开计数，不影响结果，暂不处理
-2. **replanner 把「检索结果」原样放回时写成了繁体「检索結果」**：程序逐字比较，字符串不相等，`replan_count` 多算一次（计划内容其实没变），多来几次可能提前撞上 MAX_REPLANS。阶段 6 改 replanner 时处理
+2. **replanner 把「检索结果」原样放回时写成了繁体「检索結果」**：程序逐字比较，字符串不相等，`replan_count` 多算一次。5.5 已在提示词里加「逐字复制，简体字和标点也不能改」，没装简繁转换的库，程序没法统一转换。之后的运行里继续观察
 3. 出处检查只能查「这一页有没有被检索到过」，查不了「内容和这一页对不对得上」 → README 已知不足
+4. **replanner 提前收工**（用例 7）：提示词管不住，已知问题。改进方向是程序检查（见问题 8）→ README 已知不足
+5. executor 一步用满 4 轮时最慢（67 秒），阶段 7 分析耗时时可以拿日志说明

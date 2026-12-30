@@ -4,6 +4,7 @@ import json                                            # 把工具返回的 JSON
 import asyncio                                         # 自检时启动异步程序
 from fastmcp.client.transports import StdioTransport   # 启动服务器程序，和它通信
 from langchain.mcp import MCPAdapter                   # 连上服务器的客户端
+from logger import current   # 当前节点的工具记录，logger 里的 wrapper 会在节点开始时清空它
 
 PAPER_AGENT_DIR = os.path.expanduser("~/Code/paper-agent")              # ~ 要换成 /Users/xzh，Python 不认识 ~
 PAPER_PYTHON = os.path.join(PAPER_AGENT_DIR, ".venv", "bin", "python")  # paper-agent 环境里的 python
@@ -54,6 +55,7 @@ def to_text(result):
 
 # 调用一个工具。不管成功还是出错，都返回字符串
 async def call_tool(name, args):
+    current["tools"].append({"name": name, "args": args})
     if name not in TOOLS_BY_NAME:
         return f"错误：没有 {name} 这个工具，可用的工具有：{'、'.join(TOOLS_BY_NAME)}"
     try:
@@ -94,6 +96,11 @@ async def check():
 
         print("\n4. 调一个不存在的工具：")
         print("  ", await call_tool("no_such_tool", {}))
+
+
+        print("\n5. 记下的工具调用：")          # ← 从这里开始是新加的
+        for t in current["tools"]:
+            print("  ", t)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from config import llm, MAX_TOOL_ROUNDS, READ_TOOLS, LOCAL_TOOLS, MAX_REPLANS, M
 from prompts import planner_prompt, executor_prompt, replanner_prompt, writer_prompt   # 四个节点的提示词
 from langgraph.types import interrupt   # 暂停图，把东西交给用户，恢复时返回用户的回答
 from langgraph.checkpoint.memory import InMemorySaver   # 把图的状态存在内存里，interrupt 暂停后恢复时从这里接着跑
+from logger import logged   # 把节点包一层：前后计时，跑完写一行日志
 
 
 
@@ -28,7 +29,7 @@ class Plan(BaseModel):
 planner_llm = llm.with_structured_output(Plan)
 
 class Replan(BaseModel):
-    reason:str = Field(description="用一两句话说明为什么这样决定：已完成的步骤查到了什么、对照总任务还缺什么。")
+    reason:str = Field(description="用中文、一两句话说明为什么这样决定：已完成的步骤查到了什么、对照总任务还缺什么。")
     action:Literal["continue","finish"] = Field(description="下一步怎么走。continue：资料还不够回答总任务，按 steps 继续检索；finish：已完成的步骤已经足够回答总任务，可以去写报告。")
     steps:list[str] = Field(description="action 为 continue 时，接下来还要做的检索步骤，不包括已经做完的，按执行顺序排列，最多 6 步。可以保留原来剩下的步骤，也可以删掉不需要的、改写或补充新的。每一步是一句具体的检索任务，写清楚查哪篇论文的什么内容。action 为 finish 时返回空列表。")
 
@@ -258,11 +259,11 @@ async def writer_node(state):
 
 # noinspection PyTypeChecker
 builder = StateGraph(State)
-builder.add_node("planner",planner_node)
-builder.add_node("approve",approve_node)
-builder.add_node("replanner",replanner_node)
-builder.add_node("writer",writer_node)
-builder.add_node("executor",executor_node)
+builder.add_node("planner",logged("planner",planner_node))
+builder.add_node("approve",logged("approve",approve_node))
+builder.add_node("replanner",logged("replanner",replanner_node))
+builder.add_node("writer",logged("writer",writer_node))
+builder.add_node("executor",logged("executor",executor_node))
 builder.add_edge(START,"planner")
 builder.add_edge("planner","approve")
 builder.add_conditional_edges("approve",route_after_approve,["executor",END])

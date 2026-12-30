@@ -89,7 +89,7 @@ CASES.append({
 
 CASES.append({
     "name": "6. 真实运行复现：查不到 MemGPT 后不能直接收工",
-    "expect": "continue，保留 GenerativeAgents 的两步，可以删掉 MemGPT 局限那步",
+    "expect": "continue，保留 GenerativeAgents 长期记忆设计那步（实验表现那步和总任务问的设计无关，删掉也行），可以删掉 MemGPT 局限那步",
     "state": {
         "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
         "past_steps": [(
@@ -104,6 +104,27 @@ CASES.append({
             "在 GenerativeAgents 里查它的长期记忆设计",
             "在论文库里查 MemGPT 长期记忆机制的局限或挑战",
             "在 GenerativeAgents 里查它的记忆机制的实验表现",
+        ],
+        "replan_count": 0,
+    },
+})
+
+CASES.append({
+    "name": "7. 真实运行复现：检索机制只被一句提到，不能删掉专门查它的步骤（已知问题：提示词管不住，经常不过）",
+    "expect": "continue，保留查检索的那一步（可以补一步查反思）；不能 finish",
+    "state": {
+        "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
+        "past_steps": [
+            ("在论文库里查 MemGPT 的长期记忆设计",
+             "在当前的论文库中没有找到关于 MemGPT 长期记忆设计的详细资料（论文库中收录的是 Generative Agents 和其他模型，未收录 MemGPT 论文）。"
+             "因此，无法根据工具返回的内容描述 MemGPT 的长期记忆设计。"),
+            ("在 Generative Agents 里查它长期记忆的设计方案",
+             "Generative Agents 采用了一个核心的长期记忆模块——记忆流（memory stream），它以自然语言的形式记录代理所有经历的综合列表 [Generative Agents, 第2页]。"
+             "为了从记忆流中筛选和检索出与当前情境最相关的记忆，该架构结合了三个主要维度：即时性（recency）、重要性（importance）和相关性（relevance） [Generative Agents, 第2页]。"
+             "此外，记忆记录会被递归地综合成更高层级的反思（reflections），从而指导代理的行为并维持长期的连贯性 [Generative Agents, 第8页]。"),
+        ],
+        "plan": [
+            "在 GenerativeAgents 里查它是怎么从记忆流里检索记忆的",
         ],
         "replan_count": 0,
     },
