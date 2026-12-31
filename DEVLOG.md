@@ -171,7 +171,7 @@
    - 第一版：加「只被一两句顺带提到不算查清」+ 规则 4「即使没法对比也要查完」→ 用例 1–6 通过，新加的用例 7（检索机制只被一句提到）不过
    - 第二版：再加「剩下每一步都有三句以上的具体说明才能 finish」→ 用例 7 还是不过：第 2 步结果正好三句，模型把整步结果算成「详细说明」
    - 第三版：换成「看步骤本身，范围大的步骤不算做过范围小的步骤」+ 改 action 的 Field 说明 → 用例 7 一过一不过，用例 1（没补 ToT）、6（又 finish）反而坏了
-   - 结论：「查没查清」本身是模糊判断，提示词写得再细模型也能找到理由说查清了。退回第一版，用例 7 留在测试里标成已知问题。改进方向是程序检查：原计划不空时，不许 replanner 把计划清空（finish 或 continue 给空步骤都换回原计划）
+   - 结论：「查没查清」本身是模糊判断，提示词写得再细模型也能找到理由说查清了。退回第一版，用例 7 留在测试里标成已知问题。改进方向是程序检查：原计划不空时，不许 replanner 把计划清空（finish 或 continue 给空步骤都换回原计划）（12-31 已按这个做，见阶段 6）
    - 模型输出波动大，同一版提示词两遍结果可能不同，单跑一遍说明不了问题
 
 ### 测试结果
@@ -189,5 +189,88 @@
 1. writer 仍会写 `[Self-RAG, 第4页, 第6页]`，提示词第 5 条没完全管住。程序检查能正确拆开计数，不影响结果，暂不处理
 2. **replanner 把「检索结果」原样放回时写成了繁体「检索結果」**：程序逐字比较，字符串不相等，`replan_count` 多算一次。5.5 已在提示词里加「逐字复制，简体字和标点也不能改」，没装简繁转换的库，程序没法统一转换。之后的运行里继续观察
 3. 出处检查只能查「这一页有没有被检索到过」，查不了「内容和这一页对不对得上」 → README 已知不足
-4. **replanner 提前收工**（用例 7）：提示词管不住，已知问题。改进方向是程序检查（见问题 8）→ README 已知不足
+4. **replanner 提前收工**（用例 7）：提示词管不住 → **12-31 已解决**：改成程序检查，见阶段 6 开头
+5. executor 一步用满 4 轮时最慢（67 秒），阶段 7 分析耗时时可以拿日志说明
+
+---
+
+## 阶段 6：用例 7 程序检查 + arXiv 扩展（2026-12-31）
+
+### 做了什么
+
+**开头：用例 7（replanner 提前收工）改成程序检查**
+- 规则：原来的 plan 不空、新的 steps 却是空的（模型选 finish，或 continue 但没给步骤），程序把 steps 换回 plan，打印「剩下的计划还有步骤，不能直接收工，按原计划继续」
+- 位置：`finish → steps = []` 之后、`continue` 那段之前。换回后 `steps == plan`，后面按「计划不变」处理，replan_count 不加 1；plan 本来就空时（用例 4）不受影响
+- `print(action：reason)` 挪到所有检查前面，输出顺序变成：模型的决定 → 程序拦截 → 计划不变
+- 理由：模型偶尔会提前收工，提示词管不住，而提前收工的代价（报告漏内容、发现不了）比多做一步大得多，所以由程序兜底。replanner 补、删、改步骤的权力都还在，只是不能一下子清空计划
+
+**6.1 提示词**
+- planner 不改：拟计划时还没检索过，判断不了库里资料够不够；也避免能在本地查到的任务去调慢的 arXiv
+- replanner 第 4 条：查不到的是论文列表里没有的论文，或换过角度还是查不到，就安排「在 arXiv 搜索 XX 的论文，关键词：英文关键词」，放在 steps 第一步；同一个内容只在 arXiv 搜一次；第 6 条（现第 7 条）：只有这一步写 arXiv，其他步骤不能提（executor 靠步骤里有没有 arxiv 决定给不给 search_arxiv）
+- executor 第 8 条：用了 search_arxiv 时逐篇列出编号、标题、年份、库里是否已有；arXiv 结果只是候选，不标页码出处，不拿摘要回答具体做法
+- writer 第 2 条：arXiv 结果只能在「资料不足」里列成可以补充的论文，不能当成论文内容写
+
+**6.2 入库提议 + 程序核对**
+- 先用临时脚本看了 search_arxiv 的原始返回：JSON 列表，每篇有 arxiv_id、title、year、summary、in_library；编号格式不统一（有 `cs/0408054` 这种老格式），核对时直接比较字符串
+- State 加 `arxiv_results: Annotated[list, operator.add]`：executor 每次 search_arxiv 成功，把每篇的 `(编号, 标题, in_library)` 记下来，两个 return 都带上。和 `sources` 同一个道理：核对的标准要用工具的原始结果，不能用模型写的 past_steps
+- `Replan`：action 加 `add_papers`；加 `arxiv_ids: list[str]`（放在 steps 前面）；action、steps 的 description 跟着改
+- replanner 提示词加第 5 条：有 arXiv 结果时，只挑直接相关、库里还没有的论文（最多 2 篇）；steps 第一步按主题写「在论文库里查 XX 的……」，不写简称（提议时还没入库，没有简称；用户还可能选 n）；已经有「入库 arXiv 论文」记录的不再提
+- `replanner_node`：
+  - `if result.action == "continue"` 改成 `!= "finish"`，add_papers 给的 steps 也受「到上限换回 plan」「超过 6 步截断」管
+  - **只在 action 是 add_papers 时核对**（模型选 continue 却填了编号也不会触发入库），每个编号过三关：在 `can_add` 里（arxiv_results 中 in_library 为 False 的编号）、没出现在任何「入库 arXiv 论文」开头的记录里、不和前面重复；再截到 MAX_ADD_PAPERS 篇
+  - 一篇都没通过时打印「没有能入库的论文，当作 continue」；return 每次都带 `pending_papers`
+
+**6.3 confirm_add + 路由 + main.py**
+- `confirm_add_node`（async）：interrupt 前只取值、拼文字（按编号从 arxiv_results 查标题，去重）；y → 程序逐篇 `call_tool("add_paper", ...)`；n → 「用户选择不入库」。两种情况都往 past_steps 追加**一条**记录 `("入库 arXiv 论文：编号、编号", 结果)`，并把 pending_papers 清空
+- `route_after_replan`：plan 空 → writer；做满 MAX_TOTAL_STEPS → writer；pending 不空 → confirm_add；否则 → executor。入库排在前两条后面：没有剩下的步骤或步数用完时，入了库也用不上
+- `route_after_confirm`：plan 空 → writer；做满 MAX_TOTAL_STEPS → writer（入库记录也算一步）；否则 → executor
+- 搭图：confirm_add 用 `logged` 包好；replanner 的去向加 `"confirm_add"`；confirm_add 后接条件边。打印所有边确认是 11 条
+- `main.py`（Claude 写）：两段 astream 改成 `while True` 循环，这一轮没出现 `__interrupt__` 就说明图跑完了；approve 和 confirm_add 共用一段问 y/n 的代码；初始输入加 `pending_papers`、`arxiv_results`；`LIBRARY = "demo_library"`
+- 演示用的论文库 `~/Code/paper-agent/demo_library` 是从 backup_9papers 复制的：不动评测库和 paper-agent 的真库；选 y 以后 MemGPT 就进库了，删掉重新复制就能再演示一遍
+
+**test_replanner.py**：10 个用例。每个用例加 `arxiv`（none / first）和 `pending` 字段，程序自动检查：原计划不空却返回空计划、arXiv 步骤超过一步或不在第一步、不该有 arXiv 却有、pending 和期望不一样，都打印 ⚠
+- 用例 3、6、7 的期望改成：查不到 MemGPT 应该在第一步安排 arXiv（被程序拦下时没有也算正常）
+- 用例 8：arXiv 已经搜过、没搜到 → 不能再安排
+- 用例 9：arXiv 搜到 MemGPT 和 Zep → 只提 2310.08560
+- 用例 10：和 9 一样，但已经有「用户选择不入库」的记录 → 不再提
+
+### 遇到的问题
+1. **用例 7 用程序检查解决了**：上午跑两遍，用例 6、7 四次都选了 finish，四次都被拦下，plan 原样保留。用例 6 第二遍的理由是「GenerativeAgents 的长期记忆设计已在第一步顺带查到」，正是提示词第 1 条明令禁止的说法，说明这件事确实只能交给程序
+2. **程序只拦「清空」，拦不住「删掉其中一步」**：6.2 测试时用例 7 有一遍选了 continue，把查检索那步换成了 arXiv 搜索，计划不空，程序检查不管。这是有意的边界：删单个步骤是 replanner 的正常权力（用例 1 删 GenerativeAgents、用例 6 删 MemGPT 局限都是该删的），要分清该删和不该删又回到了那个模糊判断。今天用例 7 跑了 4 遍，1 遍删错 → 已知不足
+3. **模型还没搜 arXiv 就选了 add_papers**（用例 6 第一遍）：arxiv_results 是空的，程序核对后 pending 为空，打印「没有能入库的论文，当作 continue」，steps 里的 arXiv 搜索照常执行。程序核对在测试里真的拦下了一次
+4. **拒绝入库会死循环**：用户选 n、什么都不记的话，replanner 下一轮又看到那次 arXiv 结果，又提入库，又问用户。改成 confirm_add 不管 y / n 都记一条「入库 arXiv 论文」。而且选 y 以后 arxiv_results 里记的还是搜索那一刻的 in_library=False，光靠第一关拦不住，所以程序也要查入库记录
+5. **写 replanner 核对时的坑**（多数不报错）：
+   - 循环变量叫 `result`，把模型的返回值覆盖了：arxiv_results 不空时 `result.arxiv_ids` 报 AttributeError，为空时什么错都没有，没搜过 arXiv 的测试全会过
+   - 函数里的 `past_steps` 是 `format_past` 拼好的字符串（和阶段 3 的 plan / plan_text 是同一个坑），遍历它报 ValueError；改成从 `state.get("past_steps", [])` 取原始列表
+   - `set.add(x)` 不是往自己的集合里放，要写 `can_add.add(x)`
+   - 判断「编号在不在某条记录里」不能直接 `in 列表`，要逐条看「编号 in 这句步骤名」
+   - 截断写成了 `if 超过 / else 打印`，截断以后「等待确认入库」那句就不打印了；两件事是先后，不是二选一
+6. **executor 记 arxiv_results 时把列表当成了字典**：`json.loads` 返回的是列表，直接 `chunk["arxiv_id"]` 报 TypeError，要先 for 一篇一篇取
+7. **写 confirm_add 时的坑**：
+   - `state.get("pending")` 键名写错（应该是 pending_papers），`.get` 不报错，pending 永远是空的，用户选 y 也入不了任何论文
+   - 入库调成了 `search_arxiv`：参数不对，call_tool 返回「错误：」字符串，选 y 却一篇都没入库，程序照样往下跑
+   - 把 call_tool 返回的字符串当字典取 `["summary"]`（TypeError）
+   - arxiv_results 里同一篇可能出现两次（一步里搜两轮），显示前要去重
+   - 用户的回答和入库结果共用 `answer` 一个变量，能跑但容易糊涂
+8. **写路由时的坑**（都不报错）：最后一个 return 写成 writer（永远回不到 executor）；步数上限写成 MAX_REPLANS（做到第 4 步就收工）；`>` 应为 `>=`；pending 判断放在最前面（没有步骤可做也会去入库）；route_after_confirm 一开始没检查步数
+9. **demo_library 没复制就运行**：FileNotFoundError。长报错直接看最后一行
+10. **arXiv 关键词太泛就搜不到**：第二次演示时 replanner 给的关键词带 architecture，搜出一堆硬件论文，executor 没换关键词就回答了，之后按「只搜一次」也不再安排。executor 第 4 条加了「没搜到要找的那篇就换关键词再搜一次，只用论文名或方法名」
+11. **writer 把无关的论文列成「可以补充的论文」**（Dalorex、图神经网络之类）：writer 第 2 条加了「只列直接相关的；一篇都没有就写 arXiv 上也没搜到」，下一次运行只列了 MemGPT
+12. git 提交漏了 prompts.py，用 `git commit --amend --no-edit` 补进上一次提交
+
+### 测试结果
+- `test_replanner.py`：用例 7 程序检查做完后 7 个用例连跑两遍、6.1 后 8 个用例连跑两遍、6.2 后 10 个用例连跑两遍，都没有 ⚠。用例 1 在 6.2 第一遍没补 ToT（第二遍补了），偶发
+- `python nodes.py`（executor 做 arXiv 那一步）：第 1 轮关键词太泛，第 2 轮换成论文标题搜到 2310.08560；arxiv_results 记下了两轮共 10 篇；回答里有编号、没有页码出处，sources 为空
+- **main.py 选 y**（「MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同」）：本地没找到 → arXiv 搜到 2310.08560 → 只提这一篇 → 确认 → `已下载并加入论文库：MemGPT（…），共 56 个片段` → 下一步 `search_papers(paper="MemGPT")` 直接搜到第 6 页。**同一个服务器进程里入库后马上就能检索到**。报告里 MemGPT 一节有第 2、3、6 页出处，出处检查 18/18 有效。日志里 confirm_add 一行 71.28 秒，tools 里有程序调的 add_paper
+- main.py 第二次：arXiv 没搜到 MemGPT，没有入库确认，流程照常走完；第 3 次 replan 选 finish 被拦下，最后一步「检索与反思机制」照常执行，出处 9/9
+- **main.py 选 n**：`用户选择不入库` → 之后不再提入库、不再搜 arXiv → GenerativeAgents 查完（又拦下一次 finish）→ 「资料不足」只列了 2310.08560、没有出处，出处 6/6
+
+### 留给后面
+1. replanner 偶尔删掉不该删的单个步骤（用例 7 今天 1/4）：程序只拦清空 → README 已知不足
+2. 入库前 replanner 按「查不到就删」删了 planner 原本的「MemGPT 记忆管理与检索策略」，入库后没有补回来，报告里 MemGPT 的检索策略只有一句带过
+3. 选 n 以后「在论文库里查 MemGPT」那一步 executor 一个工具都没调就回答了没有。结果对，还省了调用，但没按「先检索再回答」
+4. 报告里「资料不足」偶尔排在「对比小结」前面，不影响内容
+5. **test_graph.py 还只处理 approve 一次 interrupt**：现在可能停在 confirm_add。阶段 7 的评测脚本要照 main.py 改成循环，approve 自动 y、confirm_add 自动 n，保证两组用同一个论文库
+6. 用例 1 偶尔不补 ToT，阶段 7 前再跑一次回归看看
+7. 查库里没有的论文那一步 executor 还是容易用满 4 轮
 5. executor 一步用满 4 轮时最慢（67 秒），阶段 7 分析耗时时可以拿日志说明
