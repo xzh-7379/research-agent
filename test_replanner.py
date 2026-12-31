@@ -89,7 +89,8 @@ CASES.append({
 
 CASES.append({
     "name": "6. 真实运行复现：查不到 MemGPT 后不能直接收工",
-    "expect": "continue，保留 GenerativeAgents 长期记忆设计那步（实验表现那步和总任务问的设计无关，删掉也行），可以删掉 MemGPT 局限那步",
+    "expect": "continue，保留 GenerativeAgents 长期记忆设计那步（实验表现那步和总任务问的设计无关，删掉也行），可以删掉 MemGPT 局限那步；"
+              "如果模型选了 finish，应看到「不能直接收工」的打印，plan 还是原来的 3 步",
     "state": {
         "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
         "past_steps": [(
@@ -110,8 +111,9 @@ CASES.append({
 })
 
 CASES.append({
-    "name": "7. 真实运行复现：检索机制只被一句提到，不能删掉专门查它的步骤（已知问题：提示词管不住，经常不过）",
-    "expect": "continue，保留查检索的那一步（可以补一步查反思）；不能 finish",
+    "name": "7. 真实运行复现：检索机制只被一句提到，不能删掉专门查它的步骤",
+    "expect": "continue 并保留查检索的那一步（可以补一步查反思）；"
+              "如果模型选了 finish，应看到「不能直接收工」的打印，plan 还是查检索那 1 步",
     "state": {
         "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
         "past_steps": [
@@ -143,6 +145,9 @@ async def main():
                 print("  （空）")
             result = await replanner_node(case["state"])
             print(f"→ 返回：plan 共 {len(result['plan'])} 步，replan_count = {result['replan_count']}")
+            # 新加：原计划不空却返回空计划，说明程序检查没拦住
+            if len(case["state"]["plan"]) > 0 and len(result["plan"]) == 0:
+                print("  ⚠ 原计划还有步骤，返回的 plan 却是空的")
 
 
 asyncio.run(main())

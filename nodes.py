@@ -176,8 +176,13 @@ async def replanner_node(state):
     chain = replanner_prompt|replanner_llm
     result = await chain.ainvoke({"papers":papers_text,"task":task,"past":past_steps,"plan":plan_text})
     steps = result.steps
+    print(f"[replanner] {result.action}：{result.reason}")
+
     if result.action == "finish":
         steps = []
+    if plan and not steps:
+        steps = plan
+        print("[replanner] 剩下的计划还有步骤，不能直接收工，按原计划继续")
     if result.action == "continue":
         if steps == []:
             print("[replanner] 选了 continue 但没给步骤，当作 finish")
@@ -188,8 +193,6 @@ async def replanner_node(state):
         if len(steps) > 6:
             print("[replanner] 超过 6 步，只留前 6 步")
             steps = steps[:6]
-
-    print(f"[replanner] {result.action}：{result.reason}")
 
     if steps != plan:
         count += 1
