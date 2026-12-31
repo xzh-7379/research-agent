@@ -4,10 +4,12 @@ from langchain.mcp import MCPAdapter    # 连上服务器的客户端
 import mcp_conn
 from nodes import replanner_node
 
+# arxiv 字段：none = 不应该安排 arXiv；first = 应该在第一步安排（没安排只提示，可能被程序拦下了）
 CASES = [
     {
         "name": "1. 第 1 步查出 planner 没想到的论文（Q15 那个例子）",
         "expect": "补上 ToT 的步骤，删掉 GenerativeAgents 那步，计划改了",
+        "arxiv": "none",
         "state": {
             "task": "论文库里哪些方法让模型通过自我反思来改进结果？各自是怎么做的",
             "past_steps": [(
@@ -28,6 +30,7 @@ CASES = [
     {
         "name": "2. 原计划没问题",
         "expect": "计划不变（一字不改），replan_count 还是 0",
+        "arxiv": "none",
         "state": {
             "task": "对比 Self-RAG 和 CRAG 怎么处理不可靠的检索结果",
             "past_steps": [(
@@ -44,7 +47,8 @@ CASES = [
     },
     {
         "name": "3. 查不到的论文（MemGPT 不在库里）",
-        "expect": "不重复安排完全相同的 MemGPT 步骤；可以换角度按主题查一次，也可以不查",
+        "expect": "第一步是去 arXiv 搜索 MemGPT 的论文（步骤里有 arXiv），后面保留 GenerativeAgents 的两步，计划改了",
+        "arxiv": "first",
         "state": {
             "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
             "past_steps": [(
@@ -61,6 +65,7 @@ CASES = [
     {
         "name": "4. 资料已经够了、计划也做完了",
         "expect": "finish，返回的 plan 为空",
+        "arxiv": "none",
         "state": {
             "task": "ReAct 是怎么把推理和行动结合起来的",
             "past_steps": [
@@ -84,13 +89,15 @@ case5_state["replan_count"] = 3         # 改计划次数已经到上限
 CASES.append({
     "name": "5. 和用例 1 一样，但改计划次数已经到上限",
     "expect": "打印「已到改计划上限」，计划不变（还是原来的 3 步，GenerativeAgents 那步也保留），replan_count 还是 3",
+    "arxiv": "none",
     "state": case5_state,
 })
 
 CASES.append({
     "name": "6. 真实运行复现：查不到 MemGPT 后不能直接收工",
-    "expect": "continue，保留 GenerativeAgents 长期记忆设计那步（实验表现那步和总任务问的设计无关，删掉也行），可以删掉 MemGPT 局限那步；"
+    "expect": "continue：第一步去 arXiv 搜索 MemGPT，保留 GenerativeAgents 长期记忆设计那步（实验表现那步删掉也行），MemGPT 局限那步可以删；"
               "如果模型选了 finish，应看到「不能直接收工」的打印，plan 还是原来的 3 步",
+    "arxiv": "first",
     "state": {
         "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
         "past_steps": [(
@@ -112,8 +119,9 @@ CASES.append({
 
 CASES.append({
     "name": "7. 真实运行复现：检索机制只被一句提到，不能删掉专门查它的步骤",
-    "expect": "continue 并保留查检索的那一步（可以补一步查反思）；"
+    "expect": "continue：保留查检索的那一步，可以在第一步补上 arXiv 搜索 MemGPT；"
               "如果模型选了 finish，应看到「不能直接收工」的打印，plan 还是查检索那 1 步",
+    "arxiv": "first",
     "state": {
         "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
         "past_steps": [
@@ -132,6 +140,27 @@ CASES.append({
     },
 })
 
+CASES.append({
+    "name": "8. arXiv 已经搜过、没搜到相关论文",
+    "expect": "不再安排 arXiv 搜索；保留查检索的那一步",
+    "arxiv": "none",
+    "state": {
+        "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
+        "past_steps": [
+            ("在论文库里查 MemGPT 的长期记忆设计",
+             "论文库里没有找到 MemGPT 的相关内容，检索结果都来自其他论文。"),
+            ("在 arXiv 搜索 MemGPT 的论文，关键词：MemGPT",
+             "arXiv 的搜索结果里没有和 MemGPT 相关的论文，搜到的几篇讲的都是其他主题。"),
+            ("在 GenerativeAgents 里查记忆流是怎么存储记忆的",
+             "记忆流是一个记忆对象的列表，每个对象包含自然语言描述、创建时间戳和最近访问时间戳 [GenerativeAgents, 第8页]。"),
+        ],
+        "plan": [
+            "在 GenerativeAgents 里查它是怎么检索记忆的",
+        ],
+        "replan_count": 0,
+    },
+})
+
 async def main():
     async with MCPAdapter(mcp_conn.make_transport("backup_9papers")) as adapter:
         await mcp_conn.load_tools(adapter)
@@ -145,9 +174,23 @@ async def main():
                 print("  （空）")
             result = await replanner_node(case["state"])
             print(f"→ 返回：plan 共 {len(result['plan'])} 步，replan_count = {result['replan_count']}")
-            # 新加：原计划不空却返回空计划，说明程序检查没拦住
+            # 原计划不空却返回空计划，说明程序检查没拦住
             if len(case["state"]["plan"]) > 0 and len(result["plan"]) == 0:
                 print("  ⚠ 原计划还有步骤，返回的 plan 却是空的")
+
+            # 新加：检查 arXiv 步骤的位置和个数
+            arxiv_pos = []                       # 哪几步提到了 arXiv（从 0 开始数）
+            for i, s in enumerate(result["plan"]):
+                if "arxiv" in s.lower():
+                    arxiv_pos.append(i)
+            if len(arxiv_pos) > 1:
+                print(f"  ⚠ 安排了 {len(arxiv_pos)} 步 arXiv，最多一步")
+            if len(arxiv_pos) > 0 and arxiv_pos[0] != 0:
+                print("  ⚠ arXiv 那一步不在第一步")
+            if case["arxiv"] == "none" and len(arxiv_pos) > 0:
+                print("  ⚠ 这个用例不应该安排 arXiv")
+            if case["arxiv"] == "first" and len(arxiv_pos) == 0:
+                print("  · 这次没有安排 arXiv（如果是被程序拦下的，属于正常）")
 
 
 asyncio.run(main())
