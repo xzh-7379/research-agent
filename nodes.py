@@ -194,7 +194,7 @@ async def replanner_node(state):
         print("[replanner] 剩下的计划还有步骤，不能直接收工，按原计划继续")
     if result.action !="finish":
         if steps == []:
-            print("[replanner] 选了 continue/add_paper 但没给步骤，当作 finish")
+            print("[replanner] 选了 continue/add_papers 但没给步骤，当作 finish")
         if count >= MAX_REPLANS:
             if steps != plan:
                 steps = plan
@@ -251,13 +251,42 @@ async def replanner_node(state):
     return {"plan":steps,"replan_count":count,"pending_papers":pending}
 
 
+async def confirm_add_node(state):
+    pending = state.get("pending_papers",[])
+    arxiv_results = state.get("arxiv_results",[])
+    titles = []
+    shown = []  # arxiv_id可能有相同的在arxiv_results里
+    step_text = f"入库 arXiv 论文：{'、'.join(pending)}"
+    for arxiv_id, title, in_library in arxiv_results:
+        if arxiv_id in pending and arxiv_id not in shown:
+            titles.append(f"编号：{arxiv_id}，标题：{title}")
+            shown.append(arxiv_id)
+    pending_text = "\n".join(titles)
+    answer = interrupt(f"replanner 建议把下面几篇论文入库：\n{pending_text}\n入库要下载论文、建索引，可能要一两分钟。确认入库请输入 y")
+    if answer.lower().strip() == "y":
+        results = []
+        for p in pending:
+            result = await mcp_conn.call_tool("add_paper",{"arxiv_id":p})
+            print(f"[confirm_add] {p} -> {result}")
+            results.append(result)
+        answer = '\n'.join(results)
+        return {"past_steps":[(step_text,answer)],"pending_papers":[]}
+    else:
+        print("[confirm_add] 用户选择不入库")
+        answer = "用户选择不入库"
+        return {"past_steps": [(step_text, answer)], "pending_papers": []}
+
+
 def route_after_replan(state):
     if not state["plan"]:
         return "writer"
     if len(state["past_steps"]) >= MAX_TOTAL_STEPS:
         print("[路由] 已做满 MAX_TOTAL_STEPS 步，去写报告")
         return "writer"
-    return "executor"
+    if state.get("pending_papers",[]):
+        return "confirm_add"
+    else:
+        return "executor"
 
 
 def route_after_approve(state):
@@ -265,6 +294,14 @@ def route_after_approve(state):
         return END
     else:
         return "executor"
+
+def route_after_confirm(state):
+    if not state["plan"]:
+        return "writer"
+    if len(state["past_steps"]) >= MAX_TOTAL_STEPS:  # confirm里面也加了一条历史记录，所以也要判断一次
+        print("[路由] 已做满 MAX_TOTAL_STEPS 步，去写报告")
+        return "writer"
+    return "executor"
 
 
 # 根据已完成步骤的结果写报告，末尾附上参考出处和出处检查
@@ -314,11 +351,13 @@ builder.add_node("approve",logged("approve",approve_node))
 builder.add_node("replanner",logged("replanner",replanner_node))
 builder.add_node("writer",logged("writer",writer_node))
 builder.add_node("executor",logged("executor",executor_node))
+builder.add_node("confirm_add", logged("confirm_add", confirm_add_node))
 builder.add_edge(START,"planner")
 builder.add_edge("planner","approve")
 builder.add_conditional_edges("approve",route_after_approve,["executor",END])
 builder.add_edge("executor","replanner")
-builder.add_conditional_edges("replanner",route_after_replan,["executor", "writer"])
+builder.add_conditional_edges("replanner",route_after_replan,["executor", "writer","confirm_add"])
+builder.add_conditional_edges("confirm_add", route_after_confirm, ["executor", "writer"])
 builder.add_edge("writer",END)
 graph = builder.compile(checkpointer=InMemorySaver())
 
