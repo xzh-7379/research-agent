@@ -5,6 +5,7 @@ import mcp_conn
 from nodes import replanner_node
 
 # arxiv 字段：none = 不应该安排 arXiv；first = 应该在第一步安排（没安排只提示，可能被程序拦下了）
+# pending 字段：期望返回的 pending_papers，不写就是空列表
 CASES = [
     {
         "name": "1. 第 1 步查出 planner 没想到的论文（Q15 那个例子）",
@@ -161,6 +162,59 @@ CASES.append({
     },
 })
 
+# 用例 9、10 共用的 arXiv 搜索那一步（和 nodes.py 自检里真实跑出来的格式一样）
+ARXIV_STEP = (
+    "在 arXiv 搜索 MemGPT 的论文，关键词：MemGPT long-term memory",
+    "在 arXiv 中搜索到以下论文：\n"
+    "- arXiv: 2310.08560，标题：MemGPT: Towards LLMs as Operating Systems，年份：2023，论文库里尚未收录。\n"
+    "- arXiv: 2501.13956，标题：Zep: A Temporal Knowledge Graph Architecture for Agent Memory，年份：2025，论文库里尚未收录。\n"
+    "其中第一篇就是 MemGPT 的原始论文，和本步骤直接相关；第二篇是另一个记忆系统，只是在摘要里提到了 MemGPT。",
+)
+ARXIV_RESULTS = [
+    ("2310.08560", "MemGPT: Towards LLMs as Operating Systems", False),
+    ("2501.13956", "Zep: A Temporal Knowledge Graph Architecture for Agent Memory", False),
+]
+
+CASES.append({
+    "name": "9. arXiv 搜到了 MemGPT 的原始论文",
+    "expect": "add_papers，只提 2310.08560（Zep 只是沾边，不提）；steps 第一步按主题在论文库里查 MemGPT（不写简称、不提 arXiv），保留查检索的那一步",
+    "arxiv": "none",
+    "pending": ["2310.08560"],
+    "state": {
+        "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
+        "past_steps": [
+            ("在论文库里查 MemGPT 的长期记忆设计",
+             "论文库里没有找到 MemGPT 的相关内容，检索结果都来自其他论文。"),
+            ARXIV_STEP,
+        ],
+        "plan": [
+            "在 GenerativeAgents 里查它是怎么检索记忆的",
+        ],
+        "replan_count": 1,
+        "arxiv_results": ARXIV_RESULTS,
+    },
+})
+
+CASES.append({
+    "name": "10. 和用例 9 一样，但用户已经拒绝过入库",
+    "expect": "不再提入库（选 continue，保留查检索那步）；如果模型还是提了，应看到「已经处理过」的打印，pending 为空",
+    "arxiv": "none",
+    "state": {
+        "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
+        "past_steps": [
+            ("在论文库里查 MemGPT 的长期记忆设计",
+             "论文库里没有找到 MemGPT 的相关内容，检索结果都来自其他论文。"),
+            ARXIV_STEP,
+            ("入库 arXiv 论文：2310.08560", "用户选择不入库"),
+        ],
+        "plan": [
+            "在 GenerativeAgents 里查它是怎么检索记忆的",
+        ],
+        "replan_count": 1,
+        "arxiv_results": ARXIV_RESULTS,
+    },
+})
+
 async def main():
     async with MCPAdapter(mcp_conn.make_transport("backup_9papers")) as adapter:
         await mcp_conn.load_tools(adapter)
@@ -173,12 +227,12 @@ async def main():
             if len(case["state"]["plan"]) == 0:
                 print("  （空）")
             result = await replanner_node(case["state"])
-            print(f"→ 返回：plan 共 {len(result['plan'])} 步，replan_count = {result['replan_count']}")
+            print(f"→ 返回：plan 共 {len(result['plan'])} 步，replan_count = {result['replan_count']}，pending = {result['pending_papers']}")
             # 原计划不空却返回空计划，说明程序检查没拦住
             if len(case["state"]["plan"]) > 0 and len(result["plan"]) == 0:
                 print("  ⚠ 原计划还有步骤，返回的 plan 却是空的")
 
-            # 新加：检查 arXiv 步骤的位置和个数
+            # 检查 arXiv 步骤的位置和个数
             arxiv_pos = []                       # 哪几步提到了 arXiv（从 0 开始数）
             for i, s in enumerate(result["plan"]):
                 if "arxiv" in s.lower():
@@ -191,6 +245,11 @@ async def main():
                 print("  ⚠ 这个用例不应该安排 arXiv")
             if case["arxiv"] == "first" and len(arxiv_pos) == 0:
                 print("  · 这次没有安排 arXiv（如果是被程序拦下的，属于正常）")
+
+            # 新加：检查 pending
+            want_pending = case.get("pending", [])
+            if result["pending_papers"] != want_pending:
+                print(f"  ⚠ pending 应该是 {want_pending}")
 
 
 asyncio.run(main())

@@ -6,7 +6,7 @@ from langgraph.graph import StateGraph, START, END   # 建图；START / END 是�
 import json                             # 把 search_papers 返回的 JSON 文字变回列表
 
 import mcp_conn                                          # 连论文库服务器、调工具
-from config import llm, MAX_TOOL_ROUNDS, READ_TOOLS, LOCAL_TOOLS, MAX_REPLANS, MAX_TOTAL_STEPS   # 模型、工具名单和各种上限
+from config import llm, MAX_TOOL_ROUNDS, READ_TOOLS, LOCAL_TOOLS, MAX_REPLANS, MAX_TOTAL_STEPS,MAX_ADD_PAPERS   # 模型、工具名单和各种上限
 from prompts import planner_prompt, executor_prompt, replanner_prompt, writer_prompt   # 四个节点的提示词
 from langgraph.types import interrupt   # 暂停图，把东西交给用户，恢复时返回用户的回答
 from langgraph.checkpoint.memory import InMemorySaver   # 把图的状态存在内存里，interrupt 暂停后恢复时从这里接着跑
@@ -22,6 +22,7 @@ class State(TypedDict):
     pending_papers: list[str]                  # 等待确认入库的 arXiv 编号（阶段 6 用）
     report: str                                # 最终报告
     sources: Annotated[list, operator.add]     # search_papers 返回过的 (论文简称, 页码)，出处检查用
+    arxiv_results: Annotated[list, operator.add] # 真正返回过的论文：编号、标题、库里是否已有
 
 class Plan(BaseModel):
     steps:list[str] = Field(description="调研计划：3 到 6 个步骤，按执行顺序排列。每一步是一句具体的检索任务，写清楚要查哪篇论文或哪个主题的什么内容。不要包括写报告、总结全文这类步骤。")
@@ -30,8 +31,9 @@ planner_llm = llm.with_structured_output(Plan)
 
 class Replan(BaseModel):
     reason:str = Field(description="用中文、一两句话说明为什么这样决定：已完成的步骤查到了什么、对照总任务还缺什么。")
-    action:Literal["continue","finish"] = Field(description="下一步怎么走。continue：资料还不够回答总任务，按 steps 继续检索；finish：已完成的步骤已经足够回答总任务，可以去写报告。")
-    steps:list[str] = Field(description="action 为 continue 时，接下来还要做的检索步骤，不包括已经做完的，按执行顺序排列，最多 6 步。可以保留原来剩下的步骤，也可以删掉不需要的、改写或补充新的。每一步是一句具体的检索任务，写清楚查哪篇论文的什么内容。action 为 finish 时返回空列表。")
+    action:Literal["continue","finish","add_papers"] = Field(description="下一步怎么走。continue：资料还不够回答总任务，按 steps 继续检索；add_papers：arXiv 搜索结果里有和总任务直接相关、论文库里还没有的论文，先把 arxiv_ids 里的论文入库，再按 steps 继续检索；finish：已完成的步骤已经足够回答总任务，可以去写报告。")
+    arxiv_ids:list[str] = Field(description="action 为 add_papers 时，要入库的论文的 arXiv 编号，从已完成步骤里 arXiv 搜索结果列出的编号中原样复制，最多 2 篇，只挑和总任务直接相关的。其他 action 返回空列表。")
+    steps:list[str] = Field(description="action 为 continue 或 add_papers 时，接下来还要做的检索步骤，不包括已经做完的，按执行顺序排列，最多 6 步。可以保留原来剩下的步骤，也可以删掉不需要的、改写或补充新的。每一步是一句具体的检索任务，写清楚查哪篇论文的什么内容。action 为 finish 时返回空列表。")
 
 replanner_llm = llm.with_structured_output(Replan)
 
@@ -129,6 +131,7 @@ async def executor_node(state):
     tools = mcp_conn.get_tools(names)
     llm_tools = llm.bind_tools(tools)
     sources = []
+    arxiv_results = []
     messages = executor_prompt.format_messages(  # format_messages已经是列表
         task=state["task"],
         past=format_past(state.get("past_steps",[])),
@@ -149,6 +152,11 @@ async def executor_node(state):
                         chunks = json.loads(output)
                         for chunk in chunks:
                             sources.append((chunk["paper"],chunk["page"]))
+                if call["name"] == "search_arxiv":
+                    if not output.startswith("错误："):
+                        chunks = json.loads(output)
+                        for chunk in chunks:
+                            arxiv_results.append((chunk["arxiv_id"], chunk["title"], chunk["in_library"]))
                 print(f"[executor] 第 {i + 1} 轮  {call['name']} {call['args']} → {output[:100]}")   # 打印
                 results.append(ToolMessage(content=output,tool_call_id=call["id"],name=call["name"]))
             messages.extend(results)
@@ -156,14 +164,14 @@ async def executor_node(state):
         else:
             answer = str(response.text).strip()
             print(f"[executor] 完成：{step}")   # 打印
-            return {"past_steps":[(step,answer)],"plan":state["plan"][1:],"sources":sources}
+            return {"past_steps":[(step,answer)],"plan":state["plan"][1:],"sources":sources,"arxiv_results":arxiv_results}
     messages.append(HumanMessage(content="工具调用次数已经到上限，不要再调用工具，根据上面已经查到的内容直接回答这一步，查不到的部分如实说明。"))
     response = await llm_tools.ainvoke(messages)
     answer = str(response.text).strip()
     if answer == "":
         answer = "工具调用次数已经达到上限，仍未得到答案"
     print(f"[executor] 到上限，根据已查到的内容回答：{step}")   # 打印
-    return {"past_steps":[(step,answer)],"plan":state["plan"][1:],"sources":sources}
+    return {"past_steps":[(step,answer)],"plan":state["plan"][1:],"sources":sources,"arxiv_results":arxiv_results}
 
 
 async def replanner_node(state):
@@ -173,6 +181,7 @@ async def replanner_node(state):
     plan = state.get("plan",[])
     plan_text = format_plan(plan)
     past_steps = format_past(state.get("past_steps",[]))
+    arxiv_results = state.get("arxiv_results",[])
     chain = replanner_prompt|replanner_llm
     result = await chain.ainvoke({"papers":papers_text,"task":task,"past":past_steps,"plan":plan_text})
     steps = result.steps
@@ -183,9 +192,9 @@ async def replanner_node(state):
     if plan and not steps:
         steps = plan
         print("[replanner] 剩下的计划还有步骤，不能直接收工，按原计划继续")
-    if result.action == "continue":
+    if result.action !="finish":
         if steps == []:
-            print("[replanner] 选了 continue 但没给步骤，当作 finish")
+            print("[replanner] 选了 continue/add_paper 但没给步骤，当作 finish")
         if count >= MAX_REPLANS:
             if steps != plan:
                 steps = plan
@@ -201,7 +210,45 @@ async def replanner_node(state):
         print("[replanner] 计划不变")
     for i, step in enumerate(steps, start=1):   # 打印新的剩余计划
         print(f"[replanner]   {i}. {step}")
-    return {"plan":steps,"replan_count":count}
+
+    pending = []
+    if result.action == "add_papers":
+        can_add = set()
+        for arxiv_id, title, in_library in arxiv_results:
+            if not in_library:
+                can_add.add(arxiv_id)
+
+        added_steps = []
+        past = state.get("past_steps", [])
+        for past_step, past_result in past:
+            if past_step.startswith("入库 arXiv 论文"):
+                added_steps.append(past_step)
+
+        for arxiv_id in result.arxiv_ids:
+            done = False
+            arxiv_id = arxiv_id.strip()
+            for step in added_steps:
+                if arxiv_id in step:
+                    done = True
+            if arxiv_id not in can_add:
+                print(f"[replanner] {arxiv_id} 不在 arXiv 搜索结果里，或者已经在库里，不入库")
+            elif arxiv_id in pending:
+                continue
+            elif done == True:
+                print(f"[replanner] {arxiv_id} 已经处理过，不再入库")
+            else:
+                pending.append(arxiv_id)
+
+    if result.action == "add_papers":
+        if len(pending) > MAX_ADD_PAPERS:
+            pending = pending[:MAX_ADD_PAPERS]
+            print(f"[replanner] 一次最多入库 {MAX_ADD_PAPERS} 篇，只留前 {MAX_ADD_PAPERS} 篇")
+        if not pending:
+            print("[replanner] 没有能入库的论文，当作 continue")
+        else:
+            print(f"[replanner] 等待确认入库：{'、'.join(pending)}")
+
+    return {"plan":steps,"replan_count":count,"pending_papers":pending}
 
 
 def route_after_replan(state):
@@ -284,24 +331,18 @@ async def check():
     async with MCPAdapter(mcp_conn.make_transport("backup_9papers")) as adapter:
         await mcp_conn.load_tools(adapter)
 
-        print("===== 正常的一步")
+        print("===== arXiv 搜索的一步")
         state = {
-            "task": "对比 Self-RAG 和 CRAG 怎么处理不可靠的检索结果",
-            "plan": ["在 Self-RAG 里查它是怎么判断检索到的段落不可靠的",
-                     "在 CRAG 里查它是怎么评估检索结果的可靠性的"],
-            "past_steps": [],
+            "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
+            "plan": ["在 arXiv 搜索 MemGPT 的论文，关键词：MemGPT long-term memory"],
+            "past_steps": [("在论文库里查 MemGPT 的长期记忆设计", "论文库里没有找到 MemGPT 的相关内容。")],
         }
         result = await executor_node(state)
-        print("\n结果：", result)
-
-        print("\n===== 简称写错的一步（应该能自己改成 GenerativeAgents）")
-        state2 = {
-            "task": "MemGPT 和 Generative Agents 在长期记忆的设计上有什么不同",
-            "plan": ["在 Generative Agents 里查它的记忆流是怎么存储记忆的"],
-            "past_steps": [],
-        }
-        result2 = await executor_node(state2)
-        print("\n结果：", result2)
+        print("\n回答：\n" + result["past_steps"][0][1])
+        print("\narxiv_results：")
+        for r in result["arxiv_results"]:
+            print("  ", r)
+        print("sources：", result["sources"])
 
 if __name__ == "__main__":
     asyncio.run(check())
