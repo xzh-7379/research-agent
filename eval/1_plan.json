@@ -1,0 +1,26 @@
+{
+  "id": "1",
+  "type": "两篇对比",
+  "task": "RAG 和 Toolformer 分别是怎么让语言模型用上外部知识或工具的",
+  "group": "plan",
+  "thread_id": "eval_1_plan_0101_133040",
+  "finished": true,
+  "error": "",
+  "seconds": 70.0,
+  "model_calls": 8,
+  "program_calls": 6,
+  "tool_names": {
+    "search_papers": 8
+  },
+  "valid": 12,
+  "invalid": 0,
+  "invalid_list": [],
+  "body": "# RAG 和 Toolformer 分别是怎么让语言模型用上外部知识或工具的\n\n## 背景\n本文旨在探讨 RAG 和 Toolformer 分别是如何使语言模型利用外部知识或工具的。\n\n## RAG 如何利用外部知识\nRAG 结合了预训练的参数化记忆和非参数化记忆 [RAG, 第1页]。它通过预训练的神经检索器根据输入查询检索出最相关的外部文档 [RAG, 第2页]。检索时，利用查询编码器和文档编码器通过最大内积搜索在文档索引中查找前 K 个潜在文档 [RAG, 第2页] [RAG, 第3页]。最后，语言模型将输入与检索到的文档内容拼接起来，共同作为条件来生成最终的文本输出 [RAG, 第2页] [RAG, 第3页]。\n\n## Toolformer 如何让语言模型调用工具\nToolformer 通过自我监督的方式让语言模型学会自主调用各种工具 [Toolformer, 第1页]。给定少量人工编写的 API 使用示例，模型会在无监督文本数据集上采样候选的 API 调用位置并生成具体的 API 调用语句 [Toolformer, 第2页] [Toolformer, 第3页]。接着，系统会实际执行这些 API 调用获取结果，并通过自监督损失函数来筛选出真正能帮助模型预测未来词的 API 调用 [Toolformer, 第3页]。最后，模型会在这些被筛选出的有效 API 调用数据上进行微调，从而自主学会在何时以及如何使用工具 [Toolformer, 第2页] [Toolformer, 第3页]。\n\n## 对比小结\nRAG 侧重于利用非参数化记忆（如维基百科的向量索引）来补充外部知识，通过检索器和最大内积搜索获取相关文档，并与输入拼接后由语言模型生成文本；而 Toolformer 则侧重于让语言模型自主调用各种外部工具，通过采样、实际执行、自监督损失函数筛选及微调，使模型学会何时以及如何使用工具。",
+  "covered": [
+    false,
+    false,
+    false,
+    true,
+    false
+  ]
+}

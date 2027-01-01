@@ -1,0 +1,25 @@
+{
+  "id": "6",
+  "type": "单篇·实验评估",
+  "task": "Generative Agents 是怎么评估智能体行为可信度的？评估结果说明了什么",
+  "group": "plan",
+  "thread_id": "eval_6_plan_0101_133327",
+  "finished": true,
+  "error": "",
+  "seconds": 55.9,
+  "model_calls": 7,
+  "program_calls": 5,
+  "tool_names": {
+    "search_papers": 7
+  },
+  "valid": 12,
+  "invalid": 0,
+  "invalid_list": [],
+  "body": "# Generative Agents 是怎么评估智能体行为可信度的？评估结果说明了什么\n\n## 背景\n本报告旨在探讨 Generative Agents 如何评估智能体行为的可信度，以及评估结果所说明的结论。\n\n## 评估智能体行为可信度的方法\nGenerative Agents 评估智能体行为可信度（believability）的具体方法是通过设计架构导向的访谈（interview）来对智能体进行测试 [GenerativeAgents, 第13页]。该访谈包含五个问题类别，分别对应自我认知、记忆检索、生成计划、反应和反思这五个关键领域 [GenerativeAgents, 第13页]。研究招募了 100 名人类评估者，让他们观看智能体生活的回放，并对比不同架构条件及人类编写条件下生成的访谈回答 [GenerativeAgents, 第13页]。评估者需要根据可信度对这些回答进行从最具可信度到最不具可信度的排名 [GenerativeAgents, 第13页]。最后，研究通过计算 TrueSkill 评分将排名数据转化为区间数据，以便进行可解释的比较 [GenerativeAgents, 第14页]。\n\n## 评估结果与结论\n实验结果显示，完整的生成式智能体架构产生了最具可信度的行为（$\\mu = 29.89, \\sigma = 0.72$）[GenerativeAgents, 第14页]。随着消融实验中各个组件的移除，智能体的可信度表现逐渐下降 [GenerativeAgents, 第14页]。其中，移除反思机制的架构次之（$\\mu = 26.88, \\sigma = 0.69$），接着是同时移除反思与计划机制（$\\mu = 25.64, \\sigma = 0.68$）以及众包工人条件（$\\mu = 22.95, \\sigma = 0.69$） [GenerativeAgents, 第14页]。完全不具备记忆、计划和反思机制的消融架构表现最差（$\\mu = 21.21, \\sigma = 0.70$），与完整架构相比标准化效应量达到了 $d = 8.16$ [GenerativeAgents, 第14页]。\n\n评估结果表明，完整的生成式智能体架构能够产生最具可信度的行为 [GenerativeAgents, 第14页]。随着架构中各个核心组件的逐步移除，智能体的可信度表现会出现阶梯式的下降 [GenerativeAgents, 第14页]。这说明记忆、计划和反思等架构组件对于生成具有高度可信度的智能体行为都起到了至关重要的作用 [GenerativeAgents, 第14页]。\n\n## 小结\nGenerative Agents 通过设计包含五个关键领域的架构导向访谈，并借助人类评估者的排名与 TrueSkill 评分来评估智能体行为的可信度。评估结果说明，完整的生成式智能体架构能够产生最具可信度的行为，而记忆、计划和反思等组件对维持智能体行为的可信度起到了至关重要的作用。",
+  "covered": [
+    true,
+    true,
+    true,
+    false
+  ]
+}

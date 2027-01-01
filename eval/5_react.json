@@ -1,0 +1,26 @@
+{
+  "id": "5",
+  "type": "库里没有的论文",
+  "task": "LATS（Language Agent Tree Search）和 ToT 在搜索方式上有什么不同",
+  "group": "react",
+  "thread_id": "eval_5_react_0101_133327",
+  "finished": true,
+  "error": "",
+  "seconds": 120.2,
+  "model_calls": 3,
+  "program_calls": 1,
+  "tool_names": {
+    "search_papers": 2,
+    "search_arxiv": 1
+  },
+  "valid": 7,
+  "invalid": 0,
+  "invalid_list": [],
+  "body": "# LATS（Language Agent Tree Search）和 ToT 在搜索方式上有什么不同\n\n## 背景\n本文旨在探讨 LATS（Language Agent Tree Search）与 ToT（Tree of Thoughts）在搜索方式上的不同之处。\n\n## ToT 的搜索方式\nToT 框架内可以根据树结构灵活插入和使用不同的搜索算法。论文主要探讨了广度优先搜索（BFS）和深度优先搜索（DFS）这两种相对简单的搜索算法，并指出更高级的算法（如 A*、MCTS）可以留作未来工作 [ToT, 第4页]。具体搜索方式如下：\n\n1. 广度优先搜索（BFS）：BFS 在每一步维护一组最具有希望的 $b$ 个状态 [ToT, 第4页]。具体而言，对于输入和上一层的状态集合，通过思考生成器生成候选状态，利用状态评估器对候选状态进行评估，最后选出得分最高的前 $b$ 个状态作为下一步的状态集合 [ToT, 第4页]。这适用于树深度有限（$T \\le 3$）的游戏和创意写作任务，初始思考步骤可以被评估并剪枝到一个小集合（$b \\le 5$）[ToT, 第4页]。\n\n2. 深度优先搜索（DFS）：DFS 会优先探索最有希望的状态，直到到达最终输出（$t > T$），或者状态评估器认为从当前状态无法解决问题 [ToT, 第4页]。在后一种情况下，当前状态的子树会被剪枝以用探索换取利用 [ToT, 第4页]。例如在迷你填字游戏（Mini Crosswords）中，当某个剩余线索被评估为无法填写时，DFS 会回溯到父状态并探索下一个有希望的想法 [ToT, 第8页]。\n\n## 资料不足\n本地论文库中未包含 LATS（Language Agent Tree Search）的相关资料，因此无法获取 LATS 的搜索方式及具体实现细节，也无法将其与 ToT 的搜索方式进行对比。",
+  "covered": [
+    true,
+    false,
+    true,
+    false
+  ]
+}
