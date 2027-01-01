@@ -1,0 +1,10 @@
+# 这个项目直接用到的包（Python 3.12）
+# 论文库服务器的依赖（faiss、arxiv 等）装在 paper-agent 自己的环境里，这里不用装
+langchain==1.7.0
+langchain-core==1.9.7
+langchain-google-genai==4.6.0
+langgraph==1.3.3
+fastmcp==4.2.10
+mcp==2.3.0
+pydantic==2.14.4
+python-dotenv==1.2.5
